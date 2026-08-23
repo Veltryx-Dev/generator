@@ -1,19 +1,13 @@
-#!/usr/bin/env python3
-
-import sys
+import os
+import json
 import time
 import threading
-import json
-import os
 from datetime import datetime
 from typing import List, Tuple, Optional
 
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-
-# Import license checker (must be in same directory)
-from license_checker import check_license
 
 try:
     from rich.console import Console
@@ -34,7 +28,6 @@ try:
 except ImportError:
     HAS_FIGLET = False
 
-OUTPUT_FILE = "result.txt"
 USER_AGENT = "VeltryxAccGen/2.0"
 GAME_ENDPOINTS = {
     "codm": "https://veltryxgen.ai.studio/api/pop/codm",
@@ -156,26 +149,6 @@ def credits_remaining_today():
     used = get_credits_used_today()
     return max(0, DAILY_CREDITS - used)
 
-def show_quota():
-    used = lines_used_in_window()
-    remaining = MAX_LINES_PER_WINDOW - used
-    bar = ProgressBar(total=MAX_LINES_PER_WINDOW, completed=used, width=40, style="cyan", complete_style="green")
-    console.print(bar)
-    console.print(f"[dim]Rate limit: {used}/{MAX_LINES_PER_WINDOW} used, {remaining} remaining.[/dim]")
-    if used > 0:
-        reset = get_reset_time()
-        wait = reset - time.time()
-        if wait > 0:
-            mins = wait // 60
-            secs = wait % 60
-            console.print(f"[dim]Rate resets in: {int(mins)}m {int(secs)}s[/dim]")
-        else:
-            console.print("[dim]Rate window expired, resetting...[/dim]")
-
-    credits_used = get_credits_used_today()
-    credits_rem = credits_remaining_today()
-    console.print(f"[dim]Daily credits: {credits_used}/{DAILY_CREDITS} used, {credits_rem} remaining.[/dim]")
-
 def create_session(retries=3, backoff_factor=0.5):
     session = requests.Session()
     retry_strategy = Retry(
@@ -191,17 +164,56 @@ def create_session(retries=3, backoff_factor=0.5):
     session.headers.update({"User-Agent": USER_AGENT})
     return session
 
-def save_to_file(filename, lines):
-    try:
-        with open(filename, "a", encoding="utf-8") as f:
-            timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            for line in lines:
-                f.write(f"[{timestamp}] {line}\n")
-        console.print(f"[green]✓ Saved {len(lines)} line(s) to {filename}[/green]")
-    except Exception as e:
-        console.print(f"[red]✗ Failed to save: {e}[/red]")
+def display_banner():
+    if HAS_FIGLET:
+        ascii_art = pyfiglet.figlet_format("VELTRYX", font="slant")
+        banner_text = Text(ascii_art, style="bold cyan")
+        console.print(Panel(banner_text, border_style="cyan", box=box.DOUBLE))
+        console.print(Panel(Align.center("ACC GENERATOR"), border_style="cyan", box=box.SIMPLE))
+    else:
+        console.print(Panel(Align.center("VELTRYX ACC GENERATOR"), border_style="cyan", box=box.DOUBLE))
 
-def fetch_lines(amount, session, api_url):
+def show_quota():
+    used_rate = lines_used_in_window()
+    remaining_rate = MAX_LINES_PER_WINDOW - used_rate
+    bar_rate = ProgressBar(total=MAX_LINES_PER_WINDOW, completed=used_rate, width=40, style="cyan", complete_style="green")
+    console.print(bar_rate)
+    console.print(f"[dim]Rate limit: {used_rate}/{MAX_LINES_PER_WINDOW} used, {remaining_rate} remaining.[/dim]")
+    if used_rate > 0:
+        reset = get_reset_time()
+        wait = reset - time.time()
+        if wait > 0:
+            mins = wait // 60
+            secs = wait % 60
+            console.print(f"[dim]Rate resets in: {int(mins)}m {int(secs)}s[/dim]")
+        else:
+            console.print("[dim]Rate window expired, resetting...[/dim]")
+
+    used_credits = get_credits_used_today()
+    remaining_credits = credits_remaining_today()
+    console.print(f"[dim]Daily credits: {used_credits}/{DAILY_CREDITS} used, {remaining_credits} remaining.[/dim]")
+
+def check_stock(session, game):
+    api_url = GAME_ENDPOINTS[game]
+    try:
+        params = {"count": 0, "format": "json"}
+        response = session.get(api_url, params=params, timeout=15)
+        response.raise_for_status()
+        data = response.json()
+        lines_remaining = data.get("linesRemaining", "N/A")
+        total_popped = data.get("totalPopped", "N/A")
+        status = data.get("status", "unknown")
+        console.print(f"[bold cyan]Stock for {game.upper()}[/bold cyan]")
+        console.print(f"[green]Lines remaining: {lines_remaining}[/green]")
+        console.print(f"[yellow]Total processed: {total_popped}[/yellow]")
+        if status == "empty":
+            console.print("[red]Queue is empty![/red]")
+    except requests.exceptions.RequestException as e:
+        console.print(f"[red]Error checking stock: {e}[/red]")
+    except Exception as e:
+        console.print(f"[red]Unexpected error: {e}[/red]")
+
+def fetch_lines(amount, session, api_url, game):
     if amount <= 0:
         console.print("[yellow]Amount must be positive.[/yellow]")
         return []
@@ -237,7 +249,7 @@ def fetch_lines(amount, session, api_url):
     add_credits_used(len(lines))
 
     if HAS_RICH:
-        table = Table(title=f"Fetched {len(lines)} Line(s)", border_style="cyan", header_style="bold magenta", box=box.SIMPLE_HEAVY)
+        table = Table(title=f"Fetched {len(lines)} Line(s) for {game.upper()}", border_style="cyan", header_style="bold magenta", box=box.SIMPLE_HEAVY)
         table.add_column("#", style="dim", width=4)
         table.add_column("Line", style="white")
         for idx, line in enumerate(lines, 1):
@@ -246,7 +258,7 @@ def fetch_lines(amount, session, api_url):
     else:
         print(f"[+] Fetched {len(lines)} line(s)")
 
-    save_to_file(OUTPUT_FILE, lines)
+    save_to_file(game, lines)
     return lines
 
 def _fetch_and_parse(amount, session, api_url):
@@ -283,6 +295,16 @@ def _fetch_and_parse(amount, session, api_url):
         console.print(f"[red]✗ Unexpected error: {e}[/red]")
         return []
 
+def save_to_file(game, lines):
+    filename = f"result_{game}.txt"
+    try:
+        with open(filename, "a", encoding="utf-8") as f:
+            for line in lines:
+                f.write(line + "\n")
+        console.print(f"[green]✓ Saved {len(lines)} line(s) to {filename}[/green]")
+    except Exception as e:
+        console.print(f"[red]✗ Failed to save: {e}[/red]")
+
 def select_game():
     while True:
         console.print("\n[bold cyan]Select Game[/bold cyan]")
@@ -302,52 +324,56 @@ def main_menu(session):
         display_banner()
         show_quota()
         console.print()
-        game = select_game()
-        if game is None:
+        console.print("[bold]Main Menu[/bold]")
+        console.print("  [1] Generate Accounts")
+        console.print("  [2] Check Stock")
+        console.print("  [3] Exit")
+        choice = Prompt.ask("[bold yellow]Option[/bold yellow]", choices=["1", "2", "3"], default="1").strip()
+        if choice == '3':
             console.print("[cyan]Goodbye![/cyan]")
             break
-
-        while True:
+        elif choice == '1':
+            game = select_game()
+            if game is None:
+                continue
+            while True:
+                console.clear()
+                display_banner()
+                show_quota()
+                console.print()
+                console.print(f"[bold cyan]Selected Game: {game.upper()}[/bold cyan]")
+                try:
+                    user_input = Prompt.ask("[bold yellow]Amount of lines[/bold yellow] (or 'q' to quit)").strip()
+                except (KeyboardInterrupt, EOFError):
+                    console.print("\n[yellow]Interrupted. Exiting...[/yellow]")
+                    return
+                if user_input.lower() in ('q', 'quit', 'exit'):
+                    break
+                if not user_input.isdigit() or int(user_input) <= 0:
+                    console.print("[yellow]Please enter a positive number.[/yellow]")
+                    continue
+                amount = int(user_input)
+                api_url = GAME_ENDPOINTS[game]
+                fetch_lines(amount, session, api_url, game)
+                again = Confirm.ask("[bold yellow]Fetch more?[/bold yellow]", default=True)
+                if not again:
+                    break
+        elif choice == '2':
             console.clear()
             display_banner()
             show_quota()
             console.print()
-            console.print(f"[bold cyan]Selected Game: {game.upper()}[/bold cyan]")
-            try:
-                user_input = Prompt.ask("[bold yellow]Amount of lines[/bold yellow] (or 'q' to quit)").strip()
-            except (KeyboardInterrupt, EOFError):
-                console.print("\n[yellow]Interrupted. Exiting...[/yellow]")
-                return
-
-            if user_input.lower() in ('q', 'quit', 'exit'):
-                return
-
-            if not user_input.isdigit() or int(user_input) <= 0:
-                console.print("[yellow]Please enter a positive number.[/yellow]")
-                continue
-
-            amount = int(user_input)
-            api_url = GAME_ENDPOINTS[game]
-            fetch_lines(amount, session, api_url)
-
-            again = Confirm.ask("[bold yellow]Fetch more?[/bold yellow]", default=True)
-            if not again:
-                break
-
-def display_banner():
-    if HAS_FIGLET:
-        ascii_art = pyfiglet.figlet_format("VELTRYX", font="slant")
-        banner_text = Text(ascii_art, style="bold cyan")
-        console.print(Panel(banner_text, border_style="cyan", box=box.DOUBLE))
-        console.print(Panel(Align.center("ACC GENERATOR"), border_style="cyan", box=box.SIMPLE))
-    else:
-        console.print(Panel(Align.center("VELTRYX ACC GENERATOR"), border_style="cyan", box=box.DOUBLE))
+            console.print("[bold]Check Stock[/bold]")
+            console.print("  [1] Call of Duty: Mobile")
+            console.print("  [2] Mobile Legends: Bang Bang")
+            stock_choice = Prompt.ask("[bold yellow]Game[/bold yellow]", choices=["1", "2"], default="1").strip()
+            if stock_choice == '1':
+                check_stock(session, 'codm')
+            else:
+                check_stock(session, 'mlbb')
+            input("Press Enter to continue...")
 
 if __name__ == "__main__":
-    # Run license check first
-    if not check_license():
-        sys.exit(1)
-
     session = create_session()
     try:
         main_menu(session)
