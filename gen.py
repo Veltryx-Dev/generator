@@ -18,6 +18,8 @@ try:
     from rich.align import Align
     from rich.text import Text
     from rich import box
+    from rich.columns import Columns
+    from rich.live import Live
     HAS_RICH = True
 except ImportError:
     HAS_RICH = False
@@ -32,11 +34,17 @@ USER_AGENT = "VeltryxAccGen/2.0"
 GAME_ENDPOINTS = {
     "codm": "https://veltryxgen.ai.studio/api/pop/codm",
     "mlbb": "https://veltryxgen.ai.studio/api/pop/mlbb",
+    "netflix": "https://veltryxgen.ai.studio/api/pop/netflix",
+}
+GAME_LABELS = {
+    "codm": "Call of Duty: Mobile",
+    "mlbb": "Mobile Legends: Bang Bang",
+    "netflix": "Netflix",
 }
 MAX_LINES_PER_WINDOW = 250
 WINDOW_SECONDS = 180
 RATE_HISTORY_FILE = "veltryx_rate_history.json"
-DAILY_CREDITS = 10000
+DAILY_CREDITS = 3000
 CREDIT_HISTORY_FILE = "veltryx_credits.json"
 
 _history_lock = threading.Lock()
@@ -177,21 +185,23 @@ def show_quota():
     used_rate = lines_used_in_window()
     remaining_rate = MAX_LINES_PER_WINDOW - used_rate
     bar_rate = ProgressBar(total=MAX_LINES_PER_WINDOW, completed=used_rate, width=40, style="cyan", complete_style="green")
-    console.print(bar_rate)
-    console.print(f"[dim]Rate limit: {used_rate}/{MAX_LINES_PER_WINDOW} used, {remaining_rate} remaining.[/dim]")
+    console.print(Panel(bar_rate, title="Rate Limit", border_style="cyan"))
+    console.print(f"[dim]Rate: {used_rate}/{MAX_LINES_PER_WINDOW} used, {remaining_rate} remaining[/dim]")
     if used_rate > 0:
         reset = get_reset_time()
         wait = reset - time.time()
         if wait > 0:
             mins = wait // 60
             secs = wait % 60
-            console.print(f"[dim]Rate resets in: {int(mins)}m {int(secs)}s[/dim]")
+            console.print(f"[dim]Resets in: {int(mins)}m {int(secs)}s[/dim]")
         else:
-            console.print("[dim]Rate window expired, resetting...[/dim]")
+            console.print("[dim]Window expired, resetting...[/dim]")
 
     used_credits = get_credits_used_today()
     remaining_credits = credits_remaining_today()
-    console.print(f"[dim]Daily credits: {used_credits}/{DAILY_CREDITS} used, {remaining_credits} remaining.[/dim]")
+    bar_credits = ProgressBar(total=DAILY_CREDITS, completed=used_credits, width=40, style="yellow", complete_style="green")
+    console.print(Panel(bar_credits, title="Daily Credits", border_style="yellow"))
+    console.print(f"[dim]Credits: {used_credits}/{DAILY_CREDITS} used, {remaining_credits} remaining[/dim]")
 
 def check_stock(session, game):
     api_url = GAME_ENDPOINTS[game]
@@ -203,7 +213,7 @@ def check_stock(session, game):
         lines_remaining = data.get("linesRemaining", "N/A")
         total_popped = data.get("totalPopped", "N/A")
         status = data.get("status", "unknown")
-        console.print(f"[bold cyan]Stock for {game.upper()}[/bold cyan]")
+        console.print(f"[bold cyan]Stock for {GAME_LABELS[game]}[/bold cyan]")
         console.print(f"[green]Lines remaining: {lines_remaining}[/green]")
         console.print(f"[yellow]Total processed: {total_popped}[/yellow]")
         if status == "empty":
@@ -212,6 +222,12 @@ def check_stock(session, game):
         console.print(f"[red]Error checking stock: {e}[/red]")
     except Exception as e:
         console.print(f"[red]Unexpected error: {e}[/red]")
+
+def check_all_stock(session):
+    console.print("[bold cyan]Checking stock for all services...[/bold cyan]")
+    for game in GAME_ENDPOINTS:
+        check_stock(session, game)
+        console.print()
 
 def fetch_lines(amount, session, api_url, game):
     if amount <= 0:
@@ -236,7 +252,7 @@ def fetch_lines(amount, session, api_url, game):
         return []
 
     if HAS_RICH:
-        with console.status(f"[bold cyan]Requesting {amount} line(s)...[/bold cyan]", spinner="dots"):
+        with console.status(f"[bold cyan]Requesting {amount} line(s) for {GAME_LABELS[game]}...[/bold cyan]", spinner="dots"):
             lines = _fetch_and_parse(amount, session, api_url)
     else:
         print(f"[*] Requesting {amount} line(s)...")
@@ -249,7 +265,7 @@ def fetch_lines(amount, session, api_url, game):
     add_credits_used(len(lines))
 
     if HAS_RICH:
-        table = Table(title=f"Fetched {len(lines)} Line(s) for {game.upper()}", border_style="cyan", header_style="bold magenta", box=box.SIMPLE_HEAVY)
+        table = Table(title=f"Fetched {len(lines)} Line(s) for {GAME_LABELS[game]}", border_style="cyan", header_style="bold magenta", box=box.SIMPLE_HEAVY)
         table.add_column("#", style="dim", width=4)
         table.add_column("Line", style="white")
         for idx, line in enumerate(lines, 1):
@@ -305,18 +321,45 @@ def save_to_file(game, lines):
     except Exception as e:
         console.print(f"[red]✗ Failed to save: {e}[/red]")
 
+def count_saved_files():
+    files = {
+        "codm": "result_codm.txt",
+        "mlbb": "result_mlbb.txt",
+        "netflix": "result_netflix.txt",
+    }
+    counts = {}
+    for key, fname in files.items():
+        if os.path.exists(fname):
+            with open(fname, "r", encoding="utf-8") as f:
+                counts[key] = sum(1 for _ in f)
+        else:
+            counts[key] = 0
+    return counts
+
+def view_saved_counts():
+    counts = count_saved_files()
+    table = Table(title="Saved Accounts Count", border_style="cyan", header_style="bold magenta", box=box.SIMPLE_HEAVY)
+    table.add_column("Service", style="bold cyan")
+    table.add_column("Saved Lines", style="white")
+    for key, count in counts.items():
+        table.add_row(GAME_LABELS[key], str(count))
+    console.print(table)
+
 def select_game():
     while True:
-        console.print("\n[bold cyan]Select Game[/bold cyan]")
+        console.print("\n[bold cyan]Select Service[/bold cyan]")
         console.print("  [1] Call of Duty: Mobile")
         console.print("  [2] Mobile Legends: Bang Bang")
-        choice = Prompt.ask("[bold yellow]Choice[/bold yellow]", choices=["1", "2", "q"], default="1").strip().lower()
+        console.print("  [3] Netflix")
+        choice = Prompt.ask("[bold yellow]Choice[/bold yellow]", choices=["1", "2", "3", "q"], default="1").strip().lower()
         if choice == 'q':
             return None
         if choice == '1':
             return 'codm'
         if choice == '2':
             return 'mlbb'
+        if choice == '3':
+            return 'netflix'
 
 def main_menu(session):
     while True:
@@ -327,9 +370,10 @@ def main_menu(session):
         console.print("[bold]Main Menu[/bold]")
         console.print("  [1] Generate Accounts")
         console.print("  [2] Check Stock")
-        console.print("  [3] Exit")
-        choice = Prompt.ask("[bold yellow]Option[/bold yellow]", choices=["1", "2", "3"], default="1").strip()
-        if choice == '3':
+        console.print("  [3] View Saved Count")
+        console.print("  [4] Exit")
+        choice = Prompt.ask("[bold yellow]Option[/bold yellow]", choices=["1", "2", "3", "4"], default="1").strip()
+        if choice == '4':
             console.print("[cyan]Goodbye![/cyan]")
             break
         elif choice == '1':
@@ -341,7 +385,7 @@ def main_menu(session):
                 display_banner()
                 show_quota()
                 console.print()
-                console.print(f"[bold cyan]Selected Game: {game.upper()}[/bold cyan]")
+                console.print(f"[bold cyan]Selected Service: {GAME_LABELS[game]}[/bold cyan]")
                 try:
                     user_input = Prompt.ask("[bold yellow]Amount of lines[/bold yellow] (or 'q' to quit)").strip()
                 except (KeyboardInterrupt, EOFError):
@@ -364,13 +408,22 @@ def main_menu(session):
             show_quota()
             console.print()
             console.print("[bold]Check Stock[/bold]")
-            console.print("  [1] Call of Duty: Mobile")
-            console.print("  [2] Mobile Legends: Bang Bang")
-            stock_choice = Prompt.ask("[bold yellow]Game[/bold yellow]", choices=["1", "2"], default="1").strip()
-            if stock_choice == '1':
-                check_stock(session, 'codm')
+            console.print("  [1] Single Service")
+            console.print("  [2] All Services")
+            sub = Prompt.ask("[bold yellow]Option[/bold yellow]", choices=["1", "2"], default="1").strip()
+            if sub == '1':
+                game = select_game()
+                if game:
+                    check_stock(session, game)
             else:
-                check_stock(session, 'mlbb')
+                check_all_stock(session)
+            input("Press Enter to continue...")
+        elif choice == '3':
+            console.clear()
+            display_banner()
+            show_quota()
+            console.print()
+            view_saved_counts()
             input("Press Enter to continue...")
 
 if __name__ == "__main__":
